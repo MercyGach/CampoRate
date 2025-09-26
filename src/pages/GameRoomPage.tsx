@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Copy, Users, Play, ArrowLeft, Crown, MessageCircle } from 'lucide-react';
+import { Copy, Users, Play, ArrowLeft, Crown } from 'lucide-react';
 import { GlassCard } from '../components/GlassCard';
 import { Button } from '../components/Button';
 import { PlayingCard } from '../components/PlayingCard';
@@ -8,7 +8,7 @@ import { LoadingSpinner } from '../components/LoadingSpinner';
 import { Modal } from '../components/Modal';
 import { useUser } from '../hooks/useUser';
 import { useGameRoom } from '../hooks/useGameRoom';
-import { makeMove, startGame, terminateRoom, changeSuit, answerQuestion } from '../utils/api';
+import { makeMove, startGame, terminateRoom, changeSuit, answerQuestion, joinRoom } from '../utils/api';
 import { Card, GameMove } from '../types';
 import { CARD_SUITS } from '../utils/constants';
 import toast from 'react-hot-toast';
@@ -25,10 +25,44 @@ export const GameRoomPage: React.FC = () => {
   const [showQuestionModal, setShowQuestionModal] = useState(false);
   const [questionAnswer, setQuestionAnswer] = useState('');
 
-  const currentPlayer = room?.players.find(p => p.id === user?.id);
-  const isMyTurn = room?.currentPlayer === user?.id;
+  // Backend structure mapping
+  const playerList = room?.playerList || [];
+  const myPlayer = playerList.find(p => p.userId === user?.id);
   const isOwner = room?.owner === user?.id;
-  const canStart = isOwner && room?.status === 'waiting' && room?.players.length >= 2;
+  const isMyTurn = typeof room?.currentPlayer === 'number' && playerList[room.currentPlayer]?.userId === user?.id;
+  const canStart = isOwner && (!room?.status || room?.status === 'waiting') && playerList.length >= 2;
+  const [showJoinModal, setShowJoinModal] = useState(false);
+  const [joinRoomCode, setJoinRoomCode] = useState('');
+  const [joinLoading, setJoinLoading] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  // Show join modal if user is not in the room
+  useEffect(() => {
+    if (
+      room &&
+      user &&
+      !playerList.some(p => p.userId === user.id) &&
+      room.owner !== user.id
+    ) {
+      setShowJoinModal(true);
+    } else {
+      setShowJoinModal(false);
+    }
+  }, [room, user, playerList]);
+
+  const handleJoinRoom = async () => {
+    if (!user || !room) return;
+    setJoinLoading(true);
+    setJoinError(null);
+    try {
+      await joinRoom(room.roomId, user.id, user.username, joinRoomCode.trim());
+      setShowJoinModal(false);
+      updateGameState();
+    } catch (err: any) {
+      setJoinError(err.response?.data?.message || 'Failed to join room.');
+    } finally {
+      setJoinLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (error && error.includes('not found')) {
@@ -45,8 +79,8 @@ export const GameRoomPage: React.FC = () => {
   };
 
   const copyRoomId = () => {
-    if (room?.id) {
-      navigator.clipboard.writeText(room.id);
+    if (room?.roomId) {
+      navigator.clipboard.writeText(room.roomId);
       toast.success('Room ID copied to clipboard!');
     }
   };
@@ -56,7 +90,7 @@ export const GameRoomPage: React.FC = () => {
     
     setIsActionLoading(true);
     try {
-      await startGame(room.id, user.id);
+  await startGame(room.roomId, user.id);
       toast.success('Game started!');
       updateGameState();
     } catch (error: any) {
@@ -71,7 +105,7 @@ export const GameRoomPage: React.FC = () => {
     
     setIsActionLoading(true);
     try {
-      await terminateRoom(room.id, user.id);
+  await terminateRoom(room.roomId, user.id);
       toast.success('Room terminated');
       navigate('/play');
     } catch (error: any) {
@@ -83,11 +117,9 @@ export const GameRoomPage: React.FC = () => {
 
   const handleCardClick = (card: Card) => {
     if (!isMyTurn || room?.status !== 'playing') return;
-
-    const isSelected = selectedCards.some(c => c.id === card.id);
-    
+    const isSelected = selectedCards.includes(card);
     if (isSelected) {
-      setSelectedCards(selectedCards.filter(c => c.id !== card.id));
+      setSelectedCards(selectedCards.filter(c => c !== card));
     } else {
       setSelectedCards([...selectedCards, card]);
     }
@@ -96,9 +128,9 @@ export const GameRoomPage: React.FC = () => {
   const handleDropCard = async () => {
     if (!room || !user || selectedCards.length === 0) return;
     
-    // Check for special cards that need additional input
-    const hasAce = selectedCards.some(card => card.value === 'A');
-    const hasQuestion = selectedCards.some(card => ['8', 'Q'].includes(card.value));
+  // Check for special cards that need additional input
+  const hasAce = selectedCards.some(card => typeof card === 'string' && card.startsWith('A'));
+  const hasQuestion = selectedCards.some(card => typeof card === 'string' && (card.startsWith('8') || card.startsWith('Q')));
 
     if (hasAce) {
       setShowSuitSelector(true);
@@ -129,15 +161,15 @@ export const GameRoomPage: React.FC = () => {
         cards: action === 'drop' ? selectedCards : undefined
       };
 
-      await makeMove(room.id, move);
+  await makeMove(room.roomId, move);
       
       // Handle special actions after the move
       if (extraData?.suit) {
-        await changeSuit(room.id, user.id, extraData.suit);
+        await changeSuit(room.roomId, user.id, extraData.suit);
       }
       
       if (extraData?.answer) {
-        await answerQuestion(room.id, user.id, extraData.answer);
+        await answerQuestion(room.roomId, user.id, extraData.answer);
       }
 
       setSelectedCards([]);
@@ -191,6 +223,36 @@ export const GameRoomPage: React.FC = () => {
 
   if (!room) return null;
 
+  // Join modal if user not in room
+  if (showJoinModal) {
+    return (
+      <Modal isOpen={true} onClose={() => {}} title="Join Room" size="sm">
+        <div className="space-y-4">
+          <p className="text-gray-300">Enter the room code to join this game:</p>
+          <input
+            type="text"
+            value={joinRoomCode}
+            onChange={e => setJoinRoomCode(e.target.value.toUpperCase())}
+            className="w-full px-4 py-3 bg-white/10 border border-white/20 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-transparent text-center text-lg font-mono"
+            placeholder="Enter 6-digit room code"
+            maxLength={6}
+            autoFocus
+          />
+          {joinError && <div className="text-red-500 text-sm">{joinError}</div>}
+          <div className="flex justify-end space-x-3">
+            <Button
+              variant="primary"
+              onClick={handleJoinRoom}
+              disabled={joinLoading || !joinRoomCode.trim()}
+            >
+              {joinLoading ? <LoadingSpinner size="sm" /> : 'Join Room'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <div className="max-w-7xl mx-auto">
       {/* Room Header */}
@@ -202,10 +264,17 @@ export const GameRoomPage: React.FC = () => {
             </Button>
             <div>
               <h1 className="text-2xl font-bold text-white">Room {room.roomCode}</h1>
-              <p className="text-gray-400">{room.players.length}/{room.numPlayers} players</p>
+              <p className="text-gray-400">{playerList.length}/{room.numPlayers} players</p>
+              <p className="text-gray-400">Game Direction: {room.gameDirection}</p>
+              <p className="text-gray-400">Current Suit: {room.currentSuit || '-'}</p>
+              <p className="text-gray-400">Feeding Count: {room.feedingCount}</p>
+              <p className="text-gray-400">Skip Count: {room.skipCount}</p>
+              <p className="text-gray-400">Special Card: {room.specialCard || '-'}</p>
+              <p className="text-gray-400">Stack: {room.stack?.length || 0} cards</p>
+              <p className="text-gray-400">IsCard: {room.isCard?.length ? room.isCard.join(', ') : '-'}</p>
+              <p className="text-gray-400">Status: {room.isTerminated ? 'Terminated' : (room.status || 'Active')}</p>
             </div>
           </div>
-
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" onClick={copyRoomCode}>
               <Copy size={14} className="mr-2" />
@@ -230,7 +299,8 @@ export const GameRoomPage: React.FC = () => {
         </div>
       </GlassCard>
 
-      {room.status === 'waiting' ? (
+      {/* Waiting Room or Game View */}
+      {!room.winner && !room.isTerminated && (playerList.length < 2 || !room.topCard) ? (
         // Waiting Room
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           <GlassCard className="p-6">
@@ -239,9 +309,9 @@ export const GameRoomPage: React.FC = () => {
               <h2 className="text-xl font-bold text-white">Players</h2>
             </div>
             <div className="space-y-3">
-              {room.players.map((player) => (
+              {playerList.map((player) => (
                 <div
-                  key={player.id}
+                  key={player.userId}
                   className="flex items-center space-x-3 p-3 rounded-lg bg-white/10"
                 >
                   <div className="w-8 h-8 rounded-full bg-gradient-to-r from-blue-500 to-purple-500 flex items-center justify-center text-white font-bold text-sm">
@@ -250,7 +320,7 @@ export const GameRoomPage: React.FC = () => {
                   <div className="flex-1">
                     <div className="flex items-center space-x-2">
                       <span className="text-white font-medium">{player.username}</span>
-                      {room.owner === player.id && (
+                      {room.owner === player.userId && (
                         <Crown className="text-yellow-400" size={16} />
                       )}
                     </div>
@@ -286,7 +356,7 @@ export const GameRoomPage: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-400">Status:</span>
-                <span className="text-yellow-400 capitalize">{room.status}</span>
+                <span className="text-yellow-400 capitalize">{room.status || '-'}</span>
               </div>
             </div>
           </GlassCard>
@@ -305,16 +375,15 @@ export const GameRoomPage: React.FC = () => {
                   </div>
                 )}
                 <div className="text-gray-400">
-                  Deck: {room.deckCount} cards
+                  Deck: {room.stack?.length || 0} cards
                 </div>
               </div>
-              
               <div className="text-center">
                 {isMyTurn ? (
                   <div className="text-green-400 font-bold">Your Turn!</div>
                 ) : (
                   <div className="text-gray-400">
-                    Waiting for {room.players.find(p => p.id === room.currentPlayer)?.username}...
+                    Waiting for {playerList[room.currentPlayer]?.username}...
                   </div>
                 )}
               </div>
@@ -322,10 +391,10 @@ export const GameRoomPage: React.FC = () => {
           </GlassCard>
 
           {/* My Cards */}
-          {currentPlayer && (
+          {myPlayer && (
             <GlassCard className="p-6">
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-bold text-white">Your Cards ({currentPlayer.cards.length})</h3>
+                <h3 className="text-lg font-bold text-white">Your Cards ({myPlayer.hand.length})</h3>
                 {isMyTurn && (
                   <div className="flex space-x-2">
                     <Button
@@ -347,13 +416,12 @@ export const GameRoomPage: React.FC = () => {
                   </div>
                 )}
               </div>
-              
               <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto">
-                {currentPlayer.cards.map((card) => (
+                {myPlayer.hand.map((card, idx) => (
                   <PlayingCard
-                    key={card.id}
+                    key={idx}
                     card={card}
-                    isSelected={selectedCards.some(c => c.id === card.id)}
+                    isSelected={selectedCards.includes(card)}
                     onClick={() => handleCardClick(card)}
                     size="md"
                   />
@@ -364,35 +432,35 @@ export const GameRoomPage: React.FC = () => {
 
           {/* Other Players */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {room.players.filter(p => p.id !== user?.id).map((player) => (
-              <GlassCard key={player.id} className="p-4">
+            {playerList.filter(p => p.userId !== user?.id).map((player) => (
+              <GlassCard key={player.userId} className="p-4">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center space-x-2">
                     <div className="w-6 h-6 rounded-full bg-gradient-to-r from-blue-500 to-purple-500 flex items-center justify-center text-white font-bold text-xs">
                       {player.username.charAt(0).toUpperCase()}
                     </div>
                     <span className="text-white font-medium">{player.username}</span>
-                    {room.owner === player.id && (
+                    {room.owner === player.userId && (
                       <Crown className="text-yellow-400" size={14} />
                     )}
                   </div>
-                  {player.isCurrentTurn && (
+                  {playerList[room.currentPlayer]?.userId === player.userId && (
                     <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse" />
                   )}
                 </div>
                 <div className="text-gray-400 text-sm">
-                  {player.cardCount} cards remaining
+                  {player.hand.length} cards remaining
                 </div>
               </GlassCard>
             ))}
           </div>
 
           {/* Winner Display */}
-          {room.status === 'finished' && room.winner && (
+          {room.winner && (
             <GlassCard className="p-8 text-center">
               <h2 className="text-3xl font-bold text-white mb-4">🎉 Game Over! 🎉</h2>
               <p className="text-xl text-gray-300">
-                {room.players.find(p => p.id === room.winner)?.username} wins!
+                {playerList.find(p => p.userId === room.winner)?.username || 'Unknown'} wins!
               </p>
               <div className="mt-6">
                 <Button onClick={() => navigate('/play')}>

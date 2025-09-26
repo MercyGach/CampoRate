@@ -4,36 +4,44 @@ export interface User {
   avatar?: string;
 }
 
-export interface Card {
-  suit: 'hearts' | 'diamonds' | 'clubs' | 'spades';
-  value: string;
-  id: string;
-}
 
+// Card as string (e.g. '6♠') for backend, but keep Card type for UI
+export type Card = string;
+
+// Player as per backend
 export interface Player {
-  id: string;
+  userId: string;
   username: string;
-  cards: Card[];
-  cardCount: number;
-  isCurrentTurn: boolean;
-  position: number;
+  hand: Card[];
 }
 
 export interface Room {
-  id: string;
+  roomId: string;
   roomCode: string;
   owner: string;
   ownerName: string;
   numPlayers: number;
   numToDeal: number;
-  players: Player[];
-  status: 'waiting' | 'playing' | 'finished';
-  currentPlayer?: string;
+  playerList: Player[];
+  currentPlayer: number; // index in playerList
   gameDirection: 'forward' | 'backward';
-  topCard?: Card;
-  deckCount: number;
-  winner?: string;
+  topCard: Card;
+  stack: Card[];
+  deckCount?: number; // can be derived from stack/players
+  winner?: string | null;
   createdAt: string;
+  lastActiveAt: string;
+  isCard: string[];
+  isTerminated: boolean;
+  terminatedAt: string | null;
+  awaitingSpecialAction: null | string;
+  currentSuit: string | null;
+  feedingCount: number;
+  playerCardsDropped: Record<string, Card[]>;
+  playerTotalCardsDropped: Record<string, number>;
+  skipCount: number;
+  specialCard: string | null;
+  status?: 'waiting' | 'playing' | 'finished'; // for UI
 }
 
 export interface GameStats {
